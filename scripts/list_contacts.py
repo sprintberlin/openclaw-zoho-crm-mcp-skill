@@ -11,6 +11,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
+from crm_pages import collect_pages
 from mcp_endpoint import EndpointResolutionError, EndpointSelector, add_endpoint_arguments
 
 ENDPOINT = EndpointSelector("crm", ("ZOHO_CRM_MCP_URL", "ZOHO_MCP_URL"))
@@ -119,36 +120,10 @@ def query_contacts_page(fields, offset=0, limit=100, timeout=30):
 
 
 def query_all_contacts(fields, per_page=100, max_records=None, timeout=30):
-    all_data = []
-    offset = 0
+    def fetch(page, offset, size):
+        return query_contacts_page(fields, offset=offset, limit=size, timeout=timeout)
 
-    while True:
-        request_limit = per_page
-        if max_records is not None:
-            remaining = max_records - len(all_data)
-            if remaining <= 0:
-                break
-            request_limit = min(request_limit, remaining)
-
-        result = query_contacts_page(fields, offset=offset, limit=request_limit, timeout=timeout)
-        if "error" in result:
-            return result
-
-        data, info = normalize_crm_result(result)
-        if data is None:
-            return {"error": "CRM response could not be normalized"}
-
-        all_data.extend(data)
-        if max_records is not None and len(all_data) >= max_records:
-            break
-        if not info.get("more_records") or not data:
-            break
-
-        offset += len(data)
-
-    if max_records is not None:
-        all_data = all_data[:max_records]
-    return {"data": all_data, "info": {"count": len(all_data), "more_records": False}}
+    return collect_pages(fetch, per_page, max_records)
 
 
 def search_contacts_by_name(last_name, limit=None, page_size=100, timeout=30):

@@ -171,6 +171,15 @@ Both `list_contacts.py` and `list_accounts.py` paginate automatically and accept
 
 ### `search_records.py`
 
+The default limit is 100 records. Use `--limit N` for a different total and
+`--page-size N` to adjust request size (default 100, capped at 200).
+Use `--all` to follow every page. It fails if the service omits pagination
+metadata, repeats a page or stops advancing.
+
+`--json` keeps the array format. Add `--with-info` for an object containing
+`data`, `info.count` and `info.more_records` (null when unknown). Without
+that metadata, the helper warns on stderr if results may be incomplete.
+
 ```bash
 # Search any module by name
 python3 scripts/search_records.py Contacts "Smith"
