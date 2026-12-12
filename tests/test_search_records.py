@@ -107,5 +107,61 @@ class SearchRecordsCliTests(unittest.TestCase):
         self.assertEqual(json.loads(stdout.getvalue()), [{"id": "1"}, {"id": "2"}])
 
 
+    def collect(self, args, pages):
+        stdout = io.StringIO()
+        with patch.object(self.search_records, "mcporter_call", side_effect=pages) as call:
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
+                status = self.search_records.main(["Contacts", *args, "--json"])
+        return status, json.loads(stdout.getvalue()) if stdout.getvalue() else None, call.call_args_list
+
+    def test_bounded_search_keeps_page_size_stable(self):
+        pages = [
+            {"data": [{"id": "1"}, {"id": "2"}], "info": {"more_records": True}},
+            {"data": [{"id": "3"}, {"id": "4"}], "info": {"more_records": False}},
+        ]
+        status, rows, calls = self.collect(["Test", "--limit", "3", "--page-size", "2"], pages)
+        self.assertEqual(status, 0)
+        self.assertEqual([row["id"] for row in rows], ["1", "2", "3"])
+        query = calls[1].args[1]["query_params"]
+        self.assertEqual((query["page"], query["per_page"]), (2, 2))
+
+    def test_default_limit_reports_unread_records(self):
+        page = {"data": [{"id": str(i)} for i in range(100)], "info": {"more_records": True}}
+        status, output, calls = self.collect(["--with-info"], [page])
+        self.assertEqual(status, 0)
+        self.assertEqual(output["info"], {"count": 100, "more_records": True})
+        self.assertEqual(len(calls), 1)
+
+    def test_all_rejects_empty_page_with_more_records(self):
+        page = {"data": [], "info": {"more_records": True}}
+        status, output, _ = self.collect(["--all"], [page])
+        self.assertEqual(status, 1)
+        self.assertIsNone(output)
+
+    def test_all_coql_uses_actual_offset(self):
+        pages = [
+            {"data": {"data": [{"id": "1"}], "info": {"more_records": True}}},
+            {"data": [{"id": "2"}], "info": {"more_records": False}},
+        ]
+        status, output, calls = self.collect(["--all", "--with-info"], pages)
+        self.assertEqual(status, 0)
+        self.assertEqual(output["info"], {"count": 2, "more_records": False})
+        self.assertTrue(calls[1].args[1]["body"]["select_query"].endswith("LIMIT 1, 100"))
+
+    def test_empty_and_truncated_results(self):
+        for rows, more in (([], False), ([{"id": "1"}], True)):
+            page = {"data": rows, "info": {"more_records": more}}
+            status, output, _ = self.collect(["--limit", "1", "--with-info"], [page])
+            self.assertEqual(status, 0)
+            self.assertEqual(output["info"]["more_records"], more)
+
+    def test_all_fails_on_uncertain_or_repeated_pages(self):
+        for info in ({}, {"more_records": "false"}, {"more_records": True}):
+            page = {"data": [{"id": "1"}], "info": info}
+            status, output, _ = self.collect(["--all"], [page, page])
+            self.assertEqual(status, 1)
+            self.assertIsNone(output)
+
+
 if __name__ == "__main__":
     unittest.main()

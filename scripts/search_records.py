@@ -25,6 +25,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
+from crm_pages import collect_pages
 from mcp_endpoint import EndpointResolutionError, EndpointSelector, add_endpoint_arguments
 
 ENDPOINT = EndpointSelector("crm", ("ZOHO_CRM_MCP_URL", "ZOHO_MCP_URL"))
@@ -81,10 +82,13 @@ def build_parser():
         action="store_true",
         help="print JSON instead of a table",
     )
-    parser.add_argument(
+    bounds = parser.add_mutually_exclusive_group()
+    bounds.add_argument("--all", action="store_true", help="fetch every page or fail")
+    parser.add_argument("--with-info", action="store_true", help="include pagination metadata in JSON")
+    bounds.add_argument(
         "--limit",
         type=positive_int,
-        help="maximum number of records to return and query limit",
+        help="maximum number of records to return (default: 100)",
     )
     parser.add_argument(
         "--page-size",
@@ -151,7 +155,7 @@ def normalize_crm_result(result):
     return []
 
 
-def search_module(module, search_term, limit=None, page_size=100, timeout=30):
+def search_module(module, search_term, limit=None, page_size=100, timeout=30, page=1):
     """Search a module by name field."""
     name_field_map = {
         "Contacts": "Last_Name",
@@ -163,6 +167,8 @@ def search_module(module, search_term, limit=None, page_size=100, timeout=30):
     name_field = name_field_map.get(module, "Name")
     criteria = f"({name_field}:equals:{search_term})"
     query_params = {"criteria": criteria}
+    if page > 1:
+        query_params["page"] = page
     query_params["per_page"] = min(limit or page_size, 200)
     args = {
         "path_variables": {"module": module},
@@ -182,12 +188,12 @@ def default_fields_for_module(module):
     }.get(module, ["id"])
 
 
-def coql_query(module, fields, where_clause, limit=100, timeout=30):
+def coql_query(module, fields, where_clause, limit=100, timeout=30, offset=0):
     """Execute a COQL query on a module."""
     query = f"SELECT {', '.join(fields)} FROM {module}"
     if where_clause:
         query += f" WHERE {where_clause}"
-    query += f" LIMIT {limit}"
+    query += f" LIMIT {offset}, {limit}" if offset else f" LIMIT {limit}"
     return mcporter_call(
         "ZohoCRM_executeCOQLQuery",
         {"body": {"select_query": query}},
@@ -204,31 +210,25 @@ def main(argv=None):
     search_term = args.search or args.query
     coql_where = args.coql
     fields = args.fields or default_fields_for_module(module)
-    coql_limit = args.limit or args.page_size
+    limit = None if args.all else args.limit or 100
+    page_size = min(args.page_size, 200, limit or 200)
 
-    if coql_where is not None:
-        result = coql_query(module, fields, coql_where, limit=coql_limit, timeout=args.timeout)
-    elif search_term:
-        result = search_module(
-            module,
-            search_term,
-            limit=args.limit,
-            page_size=args.page_size,
-            timeout=args.timeout,
-        )
-    else:
-        result = coql_query(module, fields, "", limit=coql_limit, timeout=args.timeout)
+    def fetch(page, offset, size):
+        if coql_where is None and search_term:
+            # Changing per_page on the last request would shift the search window.
+            return search_module(module, search_term, page_size=page_size, timeout=args.timeout, page=page)
+        return coql_query(module, fields, coql_where, limit=size, timeout=args.timeout, offset=offset)
 
+    result = collect_pages(fetch, page_size, limit, require_complete=args.all)
     if "error" in result or result.get("status") in {"error", "failure"}:
         print(f"Error: {result.get('error') or result.get('data') or result.get('message')}", file=sys.stderr)
         return 1
 
-    data = normalize_crm_result(result)
-    if args.limit is not None:
-        data = data[: args.limit]
-
+    data = result["data"]
+    if result["info"]["more_records"] is not False and not (args.json and args.with_info):
+        print("Results may be incomplete. Use --all to request every page.", file=sys.stderr)
     if args.json:
-        print(json.dumps(data, indent=2, ensure_ascii=False))
+        print(json.dumps(result if args.with_info else data, indent=2, ensure_ascii=False))
     else:
         if not data:
             print(f"No {module} records found.")
