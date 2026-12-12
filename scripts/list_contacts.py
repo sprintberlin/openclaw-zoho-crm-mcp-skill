@@ -206,7 +206,7 @@ def main(argv=None):
         print_table(data, table_fields)
 
     if info.get("more_records"):
-        print(f"\nMore records available (showing {len(data)}).")
+        print(f"\nMore records available (showing {len(data)}).", file=sys.stderr if args.json else sys.stdout)
     return 0
 
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -60,6 +62,15 @@ class HelperCliTests(unittest.TestCase):
                 result = self.run_script(script, *arguments)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn("usage:", result.stderr)
+
+    def test_limited_json_keeps_pagination_notice_off_stdout(self):
+        page = {"data": [{"id": "1"}], "info": {"more_records": True}}
+        for helper, method in ((self.accounts, "query_accounts_page"), (self.contacts, "query_contacts_page")):
+            with self.subTest(method=method), patch.object(helper, method, return_value=page):
+                with patch("sys.stdout", new=io.StringIO()) as out, patch("sys.stderr", new=io.StringIO()) as err:
+                    self.assertEqual(helper.main(["--json", "--limit", "1"]), 0)
+                self.assertEqual(len(json.loads(out.getvalue())), 1)
+                self.assertIn("More records available", err.getvalue())
 
     def test_contact_limit_bounds_first_request_and_result(self):
         rows = [{"id": str(index), "Last_Name": "Example"} for index in range(1, 5)]
